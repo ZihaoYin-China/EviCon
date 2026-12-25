@@ -2,6 +2,15 @@
 
 Code for **EviCon: Zero-Preread Evidence Ordering and Calibrated Sequential Control for Visual RAG**.
 
+
+[Method overview](#method-overview) · [Paper figures](#paper-figures) · [Installation](#installation) · [Reproduction](#usage) · [Citation](#citation)
+
+## Method Overview
+
+![EviCon method overview showing sequential inference and the three offline training stages](figures/figure-02.png)
+
+*Figure 2. EviCon uses zero-preread page ordering and calibrated control over frozen backbones.*
+
 EviCon handles evidence acquisition over a frozen visual retriever (`VisRAG-Ret`) and a frozen vision-language model reader (`EVisRAG-7B`, `Qwen3-VL-8B`, `Qwen2.5-VL-3B`) as a cost-sensitive sequential control problem with at most 7,848 deployed learned parameters (2,468 single-seed, 7,848 five-seed ranker ensemble):
 
 - `Geo-LUPI-CAVER` (`Geo`): learns a 40-D geometric RankNet scorer (1,345 parameters per ranker) from offline trajectory utilities without preliminary reader calls.
@@ -38,8 +47,20 @@ Across 1,865 pools, zero-preread ordering raises pooled first-read accuracy from
 | Online | Pooled (1) | **67.35** | **71.13** | 74.39 | 70.96 | 83.96 | 1.729 | 6,079 |
 | Online | MacroBalanced (1) | 67.19 | **71.13** | **75.22** | **71.18** | **84.05** | 1.767 | 6,199 |
 
+## Paper Figures
+
+| Figure | Description | Original file |
+| --- | --- | --- |
+| 1 | Motivating example for page ordering and early stopping | [PNG](figures/figure-01.png) |
+| 2 | Sequential inference and offline training | [PNG](figures/figure-02.png) |
+| 3 | Paired leave-one-domain-out results | [PDF](figures/figure-03.pdf) |
+| 4 | Controller calibration, risk, and reading cost | [PDF](figures/figure-04.pdf) |
+| 5 | Horizon scaling and sparse checkpoints | [PDF](figures/figure-05.pdf) |
+| 6 | Held-out evidence trajectories | [PNG](figures/figure-06.png) |
+
 ## Repository Layout
 
+- `figures/` contains the six original figures used in the manuscript.
 - `configs/default.yaml`: default hyperparameters for CAVER, LARC, Online refinement, reader decoding, and stats.
 - `configs/lodo_recipes.json`: validation-selected per-fold LODO recipes from the paper.
 - `configs/multidomain.yaml`: multi-domain split sizes and training regimes.
