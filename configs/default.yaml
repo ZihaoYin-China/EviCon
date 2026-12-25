@@ -1,0 +1,99 @@
+# Default configuration for EviCon
+
+seeds: [17, 29, 42, 71, 101]
+reader_seed: 42
+
+control:
+  expand_cost: 0.02
+  true_abstain_reward: 1.0
+  false_abstain_penalty: 1.0
+  abstain_margin: 0.05
+  max_answer_words: 12
+  abstain_guard: true
+
+caver:
+  support_evidence_weight: 0.45
+  no_relevant_penalty: 0.20
+  retrieval_score_weight: 0.05
+  repair_gain: 2.0
+  base_failure_gain: 1.0
+  controller_uncertainty_gain: 0.5
+  keep_correct_top1_reward: 1.0
+  distractor_penalty: 1.0
+  move_cost: 0.02
+  false_evidence_penalty: 0.8
+  keep_original_unanswerable_reward: 0.4
+  no_relevant_preserve_reward: 0.2
+  pair_weights:
+    insufficient: 0.0
+    distractor: 2.0
+    repair: 3.0
+    easy: 0.5
+    hard: 0.25
+  pair_weight_floor: 1.0e-4
+  pair_gap_eps: 1.0e-8
+  input_dim_base: 29
+  input_dim_geo: 40
+  input_dim_preread: 48
+  hidden_dim: 32
+  dropout: 0.05
+  lr: 0.01
+  epochs: 300
+  weight_decay_grid: [0.001, 0.01, 0.05]
+  delta_grid: [0.0, 0.05, 0.10, 0.20]
+  teachers: ["Recov", "PSA", "Mix"]
+  ensemble_modes: ["individual", "seed-mean"]
+  preread_risk_margin: 0.10
+
+larc:
+  input_dim: 31
+  hidden_dim: 32
+  dropout: 0.05
+  lr: 0.01
+  weight_decay: 0.001
+  actor_epochs: 300
+  value_epochs: 200
+  awr_expectile: 0.7
+  awr_temperature: 0.25
+  awr_max_weight: 20.0
+  awr_min_advantage: 0.0
+  normfix_zero_std_thresh: 1.0e-3
+  normfix_min_std: 0.05
+  oof_folds: 5
+  temp_bounds: [0.02, 500.0]
+  abstain_margin: 0.05
+  abstain_guard: true
+  max_answer_words: 12
+
+online:
+  alpha1_grid: [0.0, 0.25, 0.5]
+  beta_grid: [0.0, 0.25, 0.75]
+  alpha2_grid: [0.0, 0.25, 0.75]
+  delta_suf_grid: [0.0, 0.05, 0.10, 0.20]
+
+reader:
+  backend: "vllm"
+  model_name: "EVisRAG-7B"
+  retriever_name: "openbmb/VisRAG-Ret"
+  dtype: "bfloat16"
+  temperature: 0.0
+  repetition_penalty: 1.05
+  max_tokens: 1024
+  max_model_len: 12288
+  min_pixels: 3136
+  max_pixels_k10: 2408448
+  max_pixels_k20: 903168
+  enable_prefix_caching: true
+  kv_block_size: 16
+  max_num_seqs: 16
+  seed: 42
+
+checkpoints:
+  unit_step: "plus_one"
+  sparse_k20: [1, 2, 4, 8, 20]
+
+stats:
+  bootstrap_draws: 10000
+  bootstrap_seed: 271828
+  sign_flip_draws: 20000
+  sign_flip_seed: 314159

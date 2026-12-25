@@ -1,0 +1,41 @@
+{
+  "InfoVQA": {
+    "teacher": "Recov",
+    "delta": 0.0,
+    "weight_decay": 0.01,
+    "ensemble_size": 1,
+    "seed_mode": "individual",
+    "online": {
+      "alpha1": 0.25,
+      "beta": 0.75,
+      "alpha2": 0.0,
+      "delta_suf": 0.0
+    }
+  },
+  "MP-DocVQA": {
+    "teacher": "PSA",
+    "delta": 0.2,
+    "weight_decay": 0.01,
+    "ensemble_size": 5,
+    "seed_mode": "seed-mean",
+    "online": {
+      "alpha1": 0.0,
+      "beta": 0.75,
+      "alpha2": 0.0,
+      "delta_suf": 0.1
+    }
+  },
+  "SlideVQA": {
+    "teacher": "Mix",
+    "delta": 0.0,
+    "weight_decay": 0.001,
+    "ensemble_size": 5,
+    "seed_mode": "seed-mean",
+    "online": {
+      "alpha1": 0.0,
+      "beta": 0.0,
+      "alpha2": 0.0,
+      "delta_suf": 0.2
+    }
+  }
+}

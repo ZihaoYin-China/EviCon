@@ -1,0 +1,23 @@
+# Core dependencies
+torch>=2.3.0
+torchvision>=0.18.0
+numpy>=1.26.4
+scipy>=1.15.0
+scikit-learn>=1.5.0
+pandas>=2.2.0
+pillow>=10.3.0
+PyYAML>=6.0.1
+tqdm>=4.66.2
+
+# Optional GPU dependencies (tested with Python 3.10, CUDA 12.6, BF16)
+# torch==2.7.0+cu126
+# torchvision==0.22.0+cu126
+# transformers==4.51.3
+# vllm==0.9.1
+# qwen-vl-utils==0.0.11
+# accelerate>=1.7.0
+# datasets>=3.6.0
+# einops>=0.8.2
+# safetensors>=0.8.0
+# sentencepiece>=0.2.1
+# protobuf>=5.27.0

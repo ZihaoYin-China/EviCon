@@ -1,0 +1,28 @@
+# Multi-domain training splits and regimes
+
+domains: ["InfoVQA", "MP-DocVQA", "SlideVQA"]
+seeds: [17, 29, 42, 71, 101]
+
+splits:
+  train_counts:
+    InfoVQA: 3194
+    DocVQA: 646
+    SlideVQA: 1482
+  val_counts:
+    InfoVQA: 798
+    DocVQA: 162
+    SlideVQA: 371
+
+regimes:
+  per_domain:
+    domain_balance: "single"
+    selection_metric: "domain_acc_f"
+    deployed_policy_sets_per_seed: 3
+  pooled:
+    domain_balance: "pooled"
+    selection_metric: "pooled_acc_f"
+    deployed_policy_sets_per_seed: 1
+  macro_balanced:
+    domain_balance: "macro"
+    selection_metric: "macro_acc_f"
+    deployed_policy_sets_per_seed: 1
