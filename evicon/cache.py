@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS prefix_cache (
     status TEXT NOT NULL,
     output_sha256 TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS prefix_replay_lookup ON prefix_cache(question_hash, model_id);
 """
 
 
@@ -98,6 +99,35 @@ class PrefixCacheStore:
         with closing(self._connect()) as conn:
             row = conn.execute("SELECT * FROM prefix_cache WHERE cache_key = ?", (cache_key,)).fetchone()
         return self._row_to_dict(row) if row is not None else None
+
+    def get_for_replay(
+        self, *, model_id: str, question_hash: str, ordered_page_hashes: Sequence[str],
+        preprocess_hash: str, decode_hash: str, seed: int,
+    ) -> dict[str, Any] | None:
+        """Resolve a unique rendered prompt without loading the VLM processor on CPU."""
+        sql = """
+            SELECT * FROM prefix_cache
+            WHERE question_hash = ? AND model_id = ? AND ordered_page_hashes_json = ?
+              AND preprocess_hash = ? AND decode_hash = ? AND seed = ?
+            LIMIT 2
+        """
+        args = (question_hash, model_id, canonical_json(list(ordered_page_hashes)),
+                preprocess_hash, decode_hash, seed)
+        with closing(self._connect()) as conn:
+            rows = conn.execute(sql, args).fetchall()
+        if not rows:
+            return None
+        if len(rows) > 1:
+            raise ValueError("Ambiguous cached prefix: use a separate cache for each prompt template.")
+        row = rows[0]
+        expected = compute_prefix_cache_key(
+            model_id=model_id, question_hash=question_hash, ordered_page_hashes=ordered_page_hashes,
+            prompt_sha256=row["prompt_sha256"], preprocess_hash=preprocess_hash,
+            decode_hash=decode_hash, seed=seed,
+        )
+        if row["cache_key"] != expected:
+            raise ValueError("Cached prefix key disagrees with its metadata.")
+        return self._row_to_dict(row)
 
     def get_many(self, keys: Iterable[str]) -> dict[str, dict[str, Any]]:
         key_list = sorted(set(keys))

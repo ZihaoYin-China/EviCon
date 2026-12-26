@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
+from itertools import islice, permutations
 from pathlib import Path
 import sys
+from typing import Iterator
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from evicon.cache import PrefixCacheStore
-from evicon.reader import FrozenVLMReader, ReaderConfig, VisRAGRetriever
-from scripts._data import load_jsonl, load_yaml
+from evicon.reader import FrozenVLMReader, VisRAGRetriever
+from scripts._data import load_jsonl, load_yaml, reader_config
 
 
 def parse_args() -> argparse.Namespace:
@@ -23,9 +26,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--embeddings-npz", default=None, help="Optional output NPZ path for VisRAG-Ret vectors.")
     parser.add_argument("--retriever-model", default=None, help="Path or HF ID for frozen VisRAG-Ret.")
     parser.add_argument("--reader-model", required=True, help="Path or HF ID for frozen VLM reader.")
-    parser.add_argument("--backend", choices=("vllm", "transformers"), default="vllm")
+    parser.add_argument("--backend", choices=("vllm", "transformers"), help="Override reader.backend. Match it in the replay YAML.")
     parser.add_argument("--max-k", type=int, default=3, help="Maximum candidate prefix depth to cache.")
-    parser.add_argument("--max-pixels", type=int, default=None, help="Override max visual pixels per page.")
+    parser.add_argument("--max-pixels", type=int, default=None, help="Override the per-page pixel cap. Match it in the replay YAML.")
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--config", default="configs/default.yaml")
     parser.add_argument("--local-files-only", action="store_true")
@@ -37,12 +40,31 @@ def _resolve_path(raw: str, image_root: Path | None) -> str:
     return str(p if p.is_absolute() or image_root is None else (image_root / p))
 
 
+def prefix_orders(k: int) -> Iterator[tuple[int, ...]]:
+    """Cover every possible ordering for small pools without enumerating long pools."""
+    for depth in range(1, k + 1):
+        if k <= 3:
+            yield from permutations(range(k), depth)
+        else:
+            yield tuple(range(depth))
+
+
 def main() -> None:
     args = parse_args()
     cfg = load_yaml(args.config)
-    rc = cfg.get("reader", {})
+    reader_cfg = reader_config(cfg, max_k=args.max_k)
+    if args.backend is not None:
+        reader_cfg = replace(reader_cfg, backend=args.backend)
+    if args.max_pixels is not None:
+        reader_cfg = replace(reader_cfg, max_pixels=args.max_pixels)
+    if args.batch_size < 1:
+        raise ValueError("--batch-size must be positive")
+    if bool(args.embeddings_npz) != bool(args.retriever_model):
+        raise ValueError("Supply --retriever-model and --embeddings-npz together.")
     image_root = Path(args.image_root) if args.image_root else None
     records = load_jsonl(args.dataset_jsonl)
+    if len({str(r["qid"]) for r in records}) != len(records):
+        raise ValueError("Each record needs a unique qid across all domains and splits.")
 
     # Optionally encode queries and deduplicated page images with frozen VisRAG-Ret.
     if args.retriever_model and args.embeddings_npz:
@@ -66,24 +88,8 @@ def main() -> None:
         out_npz.parent.mkdir(parents=True, exist_ok=True)
         np.savez(str(out_npz), **arrays)
         print(f"Saved {len(records)} query and {len(page_hashes)} page embeddings to {out_npz}")
+        del retriever
 
-    # Lower max pixel cap for K >= 20 so long-budget prefixes stay within max_model_len.
-    default_max_px = rc.get("max_pixels_k20", 903168) if args.max_k >= 20 else rc.get("max_pixels_k10", 2408448)
-    reader_cfg = ReaderConfig(
-        model_name=str(rc.get("model_name", "EVisRAG-7B")),
-        backend=args.backend,
-        dtype=str(rc.get("dtype", "bfloat16")),
-        temperature=float(rc.get("temperature", 0.0)),
-        repetition_penalty=float(rc.get("repetition_penalty", 1.05)),
-        max_tokens=int(rc.get("max_tokens", 1024)),
-        max_model_len=int(rc.get("max_model_len", 12288)),
-        min_pixels=int(rc.get("min_pixels", 4 * 28 * 28)),
-        max_pixels=int(args.max_pixels if args.max_pixels is not None else default_max_px),
-        enable_prefix_caching=bool(rc.get("enable_prefix_caching", True)),
-        max_num_seqs=int(rc.get("max_num_seqs", 16)),
-        limit_images=max(3, args.max_k),
-        seed=int(rc.get("seed", 42)),
-    )
     store = PrefixCacheStore(args.cache_db)
     reader = FrozenVLMReader(
         args.reader_model,
@@ -92,23 +98,21 @@ def main() -> None:
         local_files_only=args.local_files_only,
     )
 
-    # Build all cumulative prefixes 1..K in input order for offline cache replay.
-    requests = []
-    for rec in records:
-        pages = rec["pages"][: args.max_k]
-        for depth in range(1, len(pages) + 1):
-            prefix = pages[:depth]
-            requests.append(
-                {
+    def requests():
+        for rec in records:
+            pages = rec["pages"][: args.max_k]
+            for indices in prefix_orders(len(pages)):
+                prefix = [pages[i] for i in indices]
+                yield {
                     "qid": rec["qid"],
                     "query": rec["query"],
                     "page_paths": [_resolve_path(p["path"], image_root) for p in prefix],
                     "page_hashes": [str(p["sha256"]) for p in prefix],
                 }
-            )
 
-    for start in range(0, len(requests), args.batch_size):
-        reader.generate_batch(requests[start : start + args.batch_size], use_cache=True)
+    pending = requests()
+    while batch := list(islice(pending, args.batch_size)):
+        reader.generate_batch(batch, use_cache=True)
     print(f"Prefix cache ready at {args.cache_db} ({store.count()} entries)")
 
 

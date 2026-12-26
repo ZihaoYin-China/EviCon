@@ -36,7 +36,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset-jsonl", required=True)
     parser.add_argument("--cache-db", required=True)
-    parser.add_argument("--bundle-pt", required=True, help="Trained lodo_bundle.pt from train_lodo.py.")
+    parser.add_argument("--bundle-pt", help="Required for LODO evaluation. Unused for first-page ChartQA/AI2D scoring.")
     parser.add_argument("--embeddings-npz", default=None)
     parser.add_argument("--image-root", default=None)
     parser.add_argument("--config", default="configs/default.yaml")
@@ -93,21 +93,34 @@ def _make_fixed_policy(controller: CalibratedLARC, order_mode: str) -> Any:
     return _FixedPolicy()
 
 
+def evaluation_split(records, split):
+    """Allow unlabeled test-only files but never substitute a different split."""
+    unlabeled = all("split" not in r for r in records)
+    selected = [r for r in records if r.get("split", "test" if unlabeled else None) == split]
+    if not selected:
+        raise ValueError(f"No records for split {split!r}. Check --split and the input JSONL.")
+    return selected
+
+
+def validate_folds(records, folds):
+    missing = sorted({str(r["domain"]) for r in records} - set(folds))
+    if missing:
+        raise ValueError(f"No held-out fold for {missing}. Use the matching LODO bundle or dataset.")
+
+
 def main() -> None:
     args = parse_args()
     cfg = load_yaml(args.config)
     records = load_jsonl(args.dataset_jsonl)
-    eval_recs = [r for r in records if r.get("split", "test") == args.split] or records
+    eval_recs = evaluation_split(records, args.split)
     embeddings = load_embeddings(args.embeddings_npz) if args.embeddings_npz else None
     image_root = Path(args.image_root) if args.image_root else None
-    model_id, pre_h, dec_h, r_seed = default_cache_hashes(cfg)
+    model_id, pre_h, dec_h, r_seed = default_cache_hashes(cfg, max_k=max(len(r["pages"]) for r in eval_recs))
     store = PrefixCacheStore(args.cache_db, read_only=True)
     reader = CachedPrefixLookup(
         store, eval_recs, model_id=model_id, preprocess_hash=pre_h, decode_hash=dec_h, seed=r_seed
     )
 
-    bundle = torch.load(args.bundle_pt, map_location="cpu", weights_only=True)
-    seeds = [int(s) for s in bundle["seeds"]]
     desc_cache: dict[str, dict[str, float]] = {}
 
     # Single-page zero-shot OOD scoring path for ChartQA and AI2D.
@@ -123,12 +136,18 @@ def main() -> None:
             else:
                 ok = score_ai2d(pred, str(rec["answer"]), rec["options"])
             correct.append(float(ok))
-            vtoks.append(float(call.get("visual_tokens") or 0))
-        payload = {"mode": args.mode, "count": len(eval_recs), "accuracy": float(np.mean(correct)), "mean_vtok": float(np.mean(vtoks))}
+            vtoks.append(call.get("visual_tokens"))
+        payload = {"mode": args.mode, "count": len(eval_recs), "accuracy": float(np.mean(correct)), "mean_vtok": float(np.mean(vtoks)) if None not in vtoks else None}
         save_json(args.output_json, payload)
         print(f"Evaluated {args.mode}: accuracy={100.0 * payload['accuracy']:.2f}% over {len(eval_recs)} questions")
         return
 
+    if not args.bundle_pt:
+        raise ValueError("LODO evaluation requires --bundle-pt.")
+    bundle = torch.load(args.bundle_pt, map_location="cpu", weights_only=True)
+    validate_folds(eval_recs, bundle["folds"])
+    seeds = [int(s) for s in bundle["seeds"]]
+    doc_ids = {str(r["qid"]): str(r.get("doc_id", r["qid"])) for r in eval_recs}
     methods = ["Rule-Seq", "Rule-Jump", "Raw + LARC", "ReSort + LARC"]
     if args.mode in {"all", "static"}:
         methods.append("EviCon (Static)")
@@ -140,7 +159,7 @@ def main() -> None:
 
     for method in methods:
         seed_macro_acc: list[float] = []
-        seed_vtok: list[float] = []
+        seed_vtok: list[float | None] = []
         seed_calls: list[float] = []
         for seed in seeds:
             by_dom_preds: dict[str, dict[str, dict[str, Any]]] = {}
@@ -150,12 +169,11 @@ def main() -> None:
             for rec in eval_recs:
                 dom = str(rec["domain"])
                 qid = str(rec["qid"])
-                doc_id = str(rec.get("doc_id", qid))
                 data_row = record_to_data_row(rec)
                 sim, aff, desc, q_cues, _, _, _ = resolve_pool_geometry(
                     rec, embeddings, image_root=image_root, desc_cache=desc_cache
                 )
-                fold_data = bundle["folds"].get(dom) or next(iter(bundle["folds"].values()))
+                fold_data = bundle["folds"][dom]
                 ctrl = CalibratedLARC(
                     fold_data["controllers"][seed],
                     abstain_margin=float(cfg["control"]["abstain_margin"]),
@@ -192,10 +210,10 @@ def main() -> None:
                 by_dom_preds.setdefault(dom, {})[qid] = res.prediction
                 by_dom_refs.setdefault(dom, {})[qid] = {
                     "qid": qid,
-                    "answer": rec["answer"],
+                    "answer": rec.get("factual_answer", rec["answer"]),
                     "is_sufficient": bool(rec["is_sufficient"]),
                 }
-                vtoks.append(float(res.cold_visual_tokens or 0))
+                vtoks.append(res.cold_visual_tokens)
                 calls.append(float(res.logical_calls))
 
             dom_accs = []
@@ -208,19 +226,19 @@ def main() -> None:
                             "seed": seed,
                             "domain": dom,
                             "qid": r["qid"],
-                            "doc_id": next(str(x.get("doc_id", x["qid"])) for x in eval_recs if str(x["qid"]) == r["qid"]),
+                            "doc_id": doc_ids[r["qid"]],
                             "acc_f": float(r["factual"][0]),
                             "strict_f1": float(r["strict"][2]),
                         }
                     )
             seed_macro_acc.append(float(np.mean(dom_accs)))
-            seed_vtok.append(float(np.mean(vtoks)))
+            seed_vtok.append(float(np.mean(vtoks)) if None not in vtoks else None)
             seed_calls.append(float(np.mean(calls)))
 
         metrics_by_method[method] = {
             "macro_acc_f_mean": float(np.mean(seed_macro_acc)),
             "macro_acc_f_sd": float(np.std(seed_macro_acc, ddof=1)) if len(seed_macro_acc) > 1 else 0.0,
-            "mean_vtok": float(np.mean(seed_vtok)),
+            "mean_vtok": float(np.mean(seed_vtok)) if None not in seed_vtok else None,
             "mean_calls": float(np.mean(seed_calls)),
         }
 

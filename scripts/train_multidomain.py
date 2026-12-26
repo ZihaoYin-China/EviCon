@@ -180,7 +180,9 @@ def main() -> None:
 
     desc_cache: dict[str, dict[str, float]] = {}
     train_recs = [r for r in records if r.get("split", "train") == "train"]
-    val_recs = [r for r in records if r.get("split", "train") == "val"] or train_recs
+    val_recs = [r for r in records if r.get("split", "train") == "val"]
+    if not train_recs or not val_recs:
+        raise ValueError("Multi-domain training needs separate train and val records.")
     train_all = prepare_examples(train_recs, reader, embeddings, image_root, desc_cache)
     val_all = prepare_examples(val_recs, reader, embeddings, image_root, desc_cache)
 
@@ -193,7 +195,9 @@ def main() -> None:
             by_dom = {}
             for dom in sorted({e["domain"] for e in train_all}):
                 t_dom = [e for e in train_all if e["domain"] == dom]
-                v_dom = [e for e in val_all if e["domain"] == dom] or t_dom
+                v_dom = [e for e in val_all if e["domain"] == dom]
+                if not v_dom:
+                    raise ValueError(f"Missing validation records for domain {dom!r}.")
                 by_dom[dom] = _fit_single_regime(regime, t_dom, v_dom, reader, seeds, caver_cfg, larc_cfg)
             bundle["regimes"][regime] = by_dom
             summary[regime] = {d: v["recipe"] for d, v in by_dom.items()}

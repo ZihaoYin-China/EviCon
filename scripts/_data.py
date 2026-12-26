@@ -8,14 +8,14 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import yaml
 
-from evicon.cache import PrefixCacheStore, canonical_json, compute_prefix_cache_key, sha256_text
+from evicon.cache import PrefixCacheStore, sha256_text
 from evicon.features import (
     PAGE_DESCRIPTOR_NAMES,
     build_geo_features_40d,
     extract_image_descriptors,
     extract_query_cues,
 )
-from evicon.prompts import build_visual_rag_prompt
+from evicon.reader import FrozenVLMReader, ReaderConfig
 
 
 def load_yaml(path: str | Path) -> dict[str, Any]:
@@ -112,7 +112,7 @@ def record_to_data_row(record: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class CachedPrefixLookup:
-    """Read-only prefix lookup adapter backed by PrefixCacheStore."""
+    """Replay ordered prefixes. Only an explicitly provided reader can fill misses."""
 
     def __init__(
         self,
@@ -123,30 +123,26 @@ class CachedPrefixLookup:
         preprocess_hash: str,
         decode_hash: str,
         seed: int = 42,
+        fill_reader: FrozenVLMReader | None = None,
+        image_root: Path | None = None,
     ) -> None:
         self.store = store
         self.model_id = model_id
         self.preprocess_hash = preprocess_hash
         self.decode_hash = decode_hash
         self.seed = seed
+        self.fill_reader = fill_reader
+        self.image_root = image_root
+        if fill_reader is not None:
+            if store.read_only or fill_reader.cache is not store:
+                raise ValueError("The live reader must use the same writable cache.")
+            if (fill_reader.cfg.model_name, fill_reader.preprocess_hash,
+                fill_reader.decode_hash, fill_reader.cfg.seed) != (model_id, preprocess_hash, decode_hash, seed):
+                raise ValueError("Reader settings do not match the replay configuration.")
         self._by_qid = {str(r["qid"]): r for r in records}
+        if len(self._by_qid) != len(records):
+            raise ValueError("Each record needs a unique qid across all domains and splits.")
         self._memo: dict[tuple[str, tuple[int, ...]], dict[str, Any]] = {}
-
-    def _cache_key(self, qid: str, prefix_indices: tuple[int, ...]) -> str:
-        rec = self._by_qid[qid]
-        query = str(rec["query"])
-        pages = rec["pages"]
-        hashes = [str(pages[i]["sha256"]) for i in prefix_indices]
-        prompt_text = build_visual_rag_prompt(query)
-        return compute_prefix_cache_key(
-            model_id=self.model_id,
-            prompt_sha256=sha256_text(prompt_text),
-            question_hash=sha256_text(query),
-            ordered_page_hashes=hashes,
-            preprocess_hash=self.preprocess_hash,
-            decode_hash=self.decode_hash,
-            seed=self.seed,
-        )
 
     def generate_prefix(
         self,
@@ -155,39 +151,59 @@ class CachedPrefixLookup:
         page_indices: Sequence[int],
         page_paths: Sequence[str],
     ) -> dict[str, Any]:
-        del query, page_paths
+        del page_paths
+        rec = self._by_qid[str(qid)]
+        if query != rec["query"]:
+            raise ValueError(f"Query text does not match qid={qid}")
         idx_tuple = tuple(int(i) for i in page_indices)
         memo_key = (str(qid), idx_tuple)
         if memo_key in self._memo:
             return self._memo[memo_key]
-        key = self._cache_key(str(qid), idx_tuple)
-        hit = self.store.get(key)
+        pages = [rec["pages"][i] for i in idx_tuple]
+        hashes = [str(p["sha256"]) for p in pages]
+        hit = self.store.get_for_replay(
+            model_id=self.model_id, question_hash=sha256_text(query), ordered_page_hashes=hashes,
+            preprocess_hash=self.preprocess_hash, decode_hash=self.decode_hash, seed=self.seed,
+        )
+        if hit is None and self.fill_reader is not None:
+            root = self.image_root or Path(".")
+            paths = [str(root / p["path"]) for p in pages]
+            hit = self.fill_reader.generate_prefix(qid, query, idx_tuple, paths, page_hashes=hashes)
         if hit is None:
-            raise KeyError(f"Missing cached prefix for qid={qid}, indices={idx_tuple}, key={key}")
+            raise KeyError(
+                f"Missing cached prefix for qid={qid}, indices={idx_tuple}. "
+                "Check the cache, reader configuration and pixel cap. For long pools, "
+                "run run_horizon_scaling.py with --reader-model to fill missing prefixes."
+            )
         self._memo[memo_key] = hit
         return hit
 
 
-def default_cache_hashes(config: Mapping[str, Any]) -> tuple[str, str, str, int]:
-    """Return (model_id, preprocess_hash, decode_hash, seed) from YAML config."""
+def reader_config(config: Mapping[str, Any], *, max_k: int = 3) -> ReaderConfig:
+    """Use the same reader settings for cache construction and replay."""
+    if max_k < 1:
+        raise ValueError("max_k must be positive")
     rc = config.get("reader", {})
-    model_id = str(rc.get("model_name", "EVisRAG-7B"))
-    min_px = int(rc.get("min_pixels", 4 * 28 * 28))
-    max_px = int(rc.get("max_pixels_k10", 3072 * 28 * 28))
-    preprocess_hash = sha256_text(canonical_json({"min_pixels": min_px, "max_pixels": max_px}))
-    decode_hash = sha256_text(
-        canonical_json(
-            {
-                "backend": str(rc.get("backend", "vllm")),
-                "dtype": str(rc.get("dtype", "bfloat16")),
-                "temperature": float(rc.get("temperature", 0.0)),
-                "repetition_penalty": float(rc.get("repetition_penalty", 1.05)),
-                "max_tokens": int(rc.get("max_tokens", 1024)),
-                "max_model_len": int(rc.get("max_model_len", 12288)),
-                "enable_prefix_caching": bool(rc.get("enable_prefix_caching", True)),
-                "seed": int(rc.get("seed", 42)),
-            }
-        )
+    max_px = rc.get("max_pixels_k20", 903168) if max_k >= 20 else rc.get("max_pixels_k10", 2408448)
+    return ReaderConfig(
+        model_name=str(rc.get("model_name", "EVisRAG-7B")),
+        backend=str(rc.get("backend", "vllm")),
+        dtype=str(rc.get("dtype", "bfloat16")),
+        temperature=float(rc.get("temperature", 0.0)),
+        repetition_penalty=float(rc.get("repetition_penalty", 1.05)),
+        max_tokens=int(rc.get("max_tokens", 1024)),
+        max_model_len=int(rc.get("max_model_len", 12288)),
+        min_pixels=int(rc.get("min_pixels", 4 * 28 * 28)),
+        max_pixels=int(max_px),
+        enable_prefix_caching=bool(rc.get("enable_prefix_caching", True)),
+        max_num_seqs=int(rc.get("max_num_seqs", 16)),
+        limit_images=max(3, max_k),
+        seed=int(rc.get("seed", 42)),
     )
-    seed = int(rc.get("seed", 42))
-    return model_id, preprocess_hash, decode_hash, seed
+
+
+def default_cache_hashes(config: Mapping[str, Any], *, max_k: int = 3) -> tuple[str, str, str, int]:
+    """Derive replay hashes without loading the model or processor."""
+    rc = reader_config(config, max_k=max_k)
+    reader = FrozenVLMReader(rc.model_name, rc)
+    return rc.model_name, reader.preprocess_hash, reader.decode_hash, rc.seed

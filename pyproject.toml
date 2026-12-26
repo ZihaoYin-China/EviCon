@@ -26,6 +26,7 @@ gpu = [
     "transformers==4.51.3",
     "vllm==0.9.1",
     "qwen-vl-utils==0.0.11",
+    "timm>=0.9.16",
     "accelerate>=1.7.0",
     "datasets>=3.6.0",
     "einops>=0.8.2",

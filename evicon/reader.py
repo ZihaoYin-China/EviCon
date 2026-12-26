@@ -83,7 +83,6 @@ class VisRAGRetriever:
                 str(model_path),
                 trust_remote_code=True,
                 local_files_only=local_files_only,
-                attn_implementation="sdpa",
                 torch_dtype=torch_dtype,
             )
             .eval()
@@ -93,23 +92,15 @@ class VisRAGRetriever:
     def _encode_batch(self, texts: Sequence[str], images: Sequence[Image.Image | None]) -> np.ndarray:
         import torch
 
-        # Attention-masked mean pooling followed by L2 normalization matches VisRAG-Ret.
-        def _weighted_mean_pooling(hidden: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-            mask_f = mask.unsqueeze(-1).expand(hidden.size()).float()
-            lengths = mask_f.sum(dim=1)
-            return (hidden * mask_f).sum(dim=1) / lengths.clamp(min=1e-9)
-
-        inputs = self.tokenizer(
-            list(texts),
-            images=list(images) if any(im is not None for im in images) else None,
-            return_tensors="pt",
-            padding=True,
-            truncation=True,
-        ).to(self.device)
+        # VisRAG-Ret performs multimodal tokenization inside its forward method.
         with torch.inference_mode():
-            outputs = self.model(**inputs)
-            pooled = _weighted_mean_pooling(outputs.last_hidden_state, inputs["attention_mask"])
-            normed = torch.nn.functional.normalize(pooled.float(), p=2, dim=-1)
+            outputs = self.model(text=list(texts), image=list(images), tokenizer=self.tokenizer)
+            mask = outputs.attention_mask.float()
+            # Give later, non-padding tokens larger weights, as in the VisRAG-Ret model card.
+            weights = mask * mask.cumsum(dim=1)
+            weights = weights / weights.sum(dim=1, keepdim=True).clamp_min(1)
+            pooled = (outputs.last_hidden_state * weights.unsqueeze(-1)).sum(dim=1)
+            normed = torch.nn.functional.normalize(pooled, p=2, dim=-1)
         return normed.cpu().numpy().astype(np.float32)
 
     def encode_queries(self, queries: Sequence[str], *, batch_size: int = 8) -> np.ndarray:
@@ -217,6 +208,7 @@ class FrozenVLMReader:
                 device_map="auto",
                 local_files_only=self.local_files_only,
             ).eval()
+            self._image_token_id = getattr(self._model.config, "image_token_id", None)
         else:
             raise ValueError(f"Unsupported reader backend: {self.cfg.backend!r}")
 
@@ -351,7 +343,10 @@ class FrozenVLMReader:
                         "decode_hash": self.decode_hash,
                         "seed": self.cfg.seed,
                         "raw_output": text_out,
-                        "visual_tokens": None,
+                        "visual_tokens": (
+                            int((model_inputs["input_ids"] == self._image_token_id).sum().item())
+                            if self._image_token_id is not None else None
+                        ),
                         "prompt_tokens": int(in_len),
                         "completion_tokens": int(comp_ids.shape[0]),
                         "batch_size": 1,

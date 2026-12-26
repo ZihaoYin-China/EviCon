@@ -163,7 +163,7 @@ def _score_examples(
         by_dom_preds.setdefault(dom, {})[ex["qid"]] = res.prediction
         by_dom_refs.setdefault(dom, {})[ex["qid"]] = {
             "qid": ex["qid"],
-            "answer": ex["record"]["answer"],
+            "answer": ex["record"].get("factual_answer", ex["record"]["answer"]),
             "is_sufficient": ex["is_sufficient"],
         }
         vtoks.append(float(res.cold_visual_tokens or 0))
@@ -231,8 +231,8 @@ def main() -> None:
     for holdout in folds:
         train_recs = [r for r in records if r["domain"] != holdout and r.get("split", "train") == "train"]
         val_recs = [r for r in records if r["domain"] != holdout and r.get("split", "train") == "val"]
-        if not val_recs:
-            val_recs = train_recs
+        if not train_recs or not val_recs:
+            raise ValueError(f"Fold {holdout!r} needs separate source train and val records.")
 
         train_ex = prepare_examples(train_recs, reader, embeddings, image_root, desc_cache)
         val_ex = prepare_examples(val_recs, reader, embeddings, image_root, desc_cache)
@@ -303,7 +303,8 @@ def main() -> None:
             for s in (seeds if best_recipe["seed_mode"] == "seed-mean" else [seeds[0]])
         ]
         online_cfg_map = cfg.get("online", {})
-        best_on_key = best_key
+        # Static is not an Online candidate. Even a zero feedback weight can reorder the suffix.
+        best_on_key = None
         best_online = {"alpha1": 0.0, "beta": 0.0, "alpha2": 0.0, "delta_suf": 0.0}
         for a1, b, a2, d_suf in product(
             online_cfg_map.get("alpha1_grid", [0.0]),

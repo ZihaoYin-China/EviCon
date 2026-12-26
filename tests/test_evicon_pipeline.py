@@ -524,7 +524,7 @@ class TestEviConCore(unittest.TestCase):
 
             env_cmd = [sys.executable, "-B"]
             subprocess.run(
-                env_cmd + [str(ROOT / "scripts/train_lodo.py"), "--dataset-jsonl", str(jsonl_path), "--cache-db", str(cache_db), "--config", str(cfg_path), "--output-dir", str(tmp / "lodo"), "--folds", "InfoVQA"],
+                env_cmd + [str(ROOT / "scripts/train_lodo.py"), "--dataset-jsonl", str(jsonl_path), "--cache-db", str(cache_db), "--config", str(cfg_path), "--output-dir", str(tmp / "lodo")],
                 check=True,
                 capture_output=True,
                 text=True,
@@ -542,12 +542,13 @@ class TestEviConCore(unittest.TestCase):
                 text=True,
             )
             subprocess.run(
-                env_cmd + [str(ROOT / "scripts/run_horizon_scaling.py"), "--dataset-jsonl", str(jsonl_path), "--cache-db", str(cache_db), "--bundle-pt", str(tmp / "lodo/lodo_bundle.pt"), "--config", str(cfg_path), "--budgets", "3", "--schedules", "plus_one", "sparse", "one_shot", "--output-json", str(tmp / "horizon.json")],
+                env_cmd + [str(ROOT / "scripts/run_horizon_scaling.py"), "--dataset-jsonl", str(jsonl_path), "--cache-db", str(cache_db), "--bundle-pt", str(tmp / "lodo/lodo_bundle.pt"), "--config", str(cfg_path), "--budgets", "3", "--schedules", "plus_one", "sparse", "one_shot", "--output-json", str(tmp / "horizon.json"), "--fold", "SlideVQA"],
                 check=True,
                 capture_output=True,
                 text=True,
             )
             ev_data = json.loads((tmp / "eval.json").read_text(encoding="utf-8"))
+            self.assertEqual(ev_data["count"], 12)
             self.assertIn("EviCon (Static)", ev_data["metrics"])
             self.assertIn("EviCon (Online)", ev_data["metrics"])
 

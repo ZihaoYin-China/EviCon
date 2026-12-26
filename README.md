@@ -1,236 +1,130 @@
-# EviCon
+<h1 align="center">EviCon</h1>
+<p align="center"><strong>Zero-Preread Evidence Ordering and Calibrated Sequential Control for Visual RAG</strong></p>
 
-Code for **EviCon: Zero-Preread Evidence Ordering and Calibrated Sequential Control for Visual RAG**.
+<p align="center">
+  <a href="#method-overview">Method</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#installation">Quick start</a> ·
+  <a href="#paper-figures">Figures</a> ·
+  <a href="docs/reproduction.md">Reproduction</a> ·
+  <a href="#citation">Citation</a>
+</p>
 
+## Method overview
 
-[Method overview](#method-overview) · [Paper figures](#paper-figures) · [Installation](#installation) · [Reproduction](#usage) · [Citation](#citation)
+**Which page should the model read first, and when should it stop?** EviCon ranks retrieved pages without calling the vision-language model first. After each read, the controller can answer, expand the context, or abstain. The retriever and reader stay frozen.
 
-## Method Overview
+<p align="center">
+  <a href="figures/figure-02.png"><img src="figures/figure-02.png" width="100%" alt="Geo ranks the retrieved pages. A frozen reader and Calibrated LARC decide whether to expand, answer, or abstain. The lower panel shows offline training."></a>
+</p>
+<p align="center"><strong>Figure 2.</strong> Sequential inference and offline training · <a href="figures/figure-02.png">Open PNG</a></p>
 
-![EviCon method overview showing sequential inference and the three offline training stages](figures/figure-02.png)
-
-*Figure 2. EviCon uses zero-preread page ordering and calibrated control over frozen backbones.*
-
-EviCon handles evidence acquisition over a frozen visual retriever (`VisRAG-Ret`) and a frozen vision-language model reader (`EVisRAG-7B`, `Qwen3-VL-8B`, `Qwen2.5-VL-3B`) as a cost-sensitive sequential control problem with at most 7,848 deployed learned parameters (2,468 single-seed, 7,848 five-seed ranker ensemble):
-
-- `Geo-LUPI-CAVER` (`Geo`): learns a 40-D geometric RankNet scorer (1,345 parameters per ranker) from offline trajectory utilities without preliminary reader calls.
-- `Calibrated LARC` (`LARC`): evaluates 31-D prefix states (22 current + 9 history coordinates) with `NormFix` variance-guarded standardization, upper-expectile AWR (1,123 deployed actor parameters; the 1,057-parameter value baseline is discarded after training), out-of-fold per-depth temperature scaling, and an abstention evidence guard.
-- `EviCon (Static)` keeps the initial `Geo-LUPI-CAVER` page order throughout reading.
-- `EviCon (Online)` reorders unread suffix pages at most once using depth-1 uncertainty feedback when the first step chooses `EXPAND` on pools with `K >= 3`.
-- `MacroBalanced` equalizes post-mask empirical risk across active domains (`1/M_+` per domain) for shared single-policy deployment.
+**Static** keeps the initial page order. **Online** can reorder the unread pages once if the first read triggers expansion and at least three pages are available. Both use at most **7,848 learned parameters** per deployed policy.
 
 ## Results
 
-### Leave-One-Domain-Out (1,865 Three-Page Pools, Five Seeds)
+Across **1,865 three-page pools** from InfoVQA, MP-DocVQA, and SlideVQA, reranking raised first-read accuracy from **50.08% to 66.71%**. Both modes used about 14% fewer visual tokens than one-shot Top-3. Sequential calls took longer.
 
-| Method | InfoVQA Acc-F | MP-DocVQA Acc-F | SlideVQA Acc-F | Macro Acc-F | Macro EM | Macro Tok-F1 | V-Tok | Time (s) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Top-1 | 44.57 | 43.65 | 64.03 | 50.75 | 48.15 | 51.51 | 2,088 | 2.77 |
-| Top-2 | 65.88 | 70.22 | 73.74 | 69.95 | 66.65 | 70.82 | 4,147 | 2.87 |
-| Top-3 | 65.88 | 70.73 | **77.88** | 71.49 | 67.93 | 72.29 | 6,212 | 3.01 |
-| Rule-Seq | 66.99 | 71.07 | 75.00 | 71.02 | 67.80 | 72.01 | 5,136 | 4.68 |
-| Rule-Jump | 65.60 | 70.73 | 77.70 | 71.34 | 67.78 | 72.13 | 8,300 | 5.78 |
-| **EviCon (Static)** | **68.16** | **71.40** | 76.08 | **71.88** | **68.61** | **72.98** | 5,338 | 4.73 |
-| **EviCon (Online)** | **68.16** | 71.37 | 76.08 | 71.87 | 68.58 | 72.96 | 5,361 | 4.73 |
-| *Full Pre-Reading (ref.)* | *68.22* | *71.37* | *76.83* | *72.14* | *68.60* | *73.07* | *17,611* | *11.28* |
+| Method | Macro Acc-F | Visual tokens | Time |
+| :--- | ---: | ---: | ---: |
+| One-shot Top-3 | 71.49% | 6,212 | 3.01 s |
+| **EviCon (Static)** | **71.88%** | **5,338** | 4.73 s |
+| **EviCon (Online)** | **71.87%** | **5,361** | 4.73 s |
+| Full pre-reading | 72.14% | 17,611 | 11.28 s |
 
-Across 1,865 pools, zero-preread ordering raises pooled first-read accuracy from 50.08% to 66.71% and correct single-page exits from 45.99% to 54.52%.
+The paper reports five-seed leave-one-domain-out results. Tokens are counted before caching. Time is batch-amortized generation time per question.
 
-### Multi-Domain Training (1,865 Pools, Five Seeds)
-
-| Mode | Regime (Policy Sets) | InfoVQA | MP-DocVQA | SlideVQA | Macro Acc-F | Macro Strict F1 | Calls | M-Tok |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Static | Per-Domain (3) | 67.08 | 71.13 | **76.26** | **71.49** | 83.20 | 2.354 | 7,767 |
-| Static | Pooled (1) | **67.47** | 71.34 | 74.24 | 71.02 | 84.41 | 1.723 | 6,018 |
-| Static | MacroBalanced (1) | 67.35 | **71.37** | 75.32 | 71.35 | **84.77** | 1.766 | 6,167 |
-| Online | Per-Domain (3) | 66.69 | 71.00 | 74.82 | 70.83 | 81.50 | 2.399 | 8,212 |
-| Online | Pooled (1) | **67.35** | **71.13** | 74.39 | 70.96 | 83.96 | 1.729 | 6,079 |
-| Online | MacroBalanced (1) | 67.19 | **71.13** | **75.22** | **71.18** | **84.05** | 1.767 | 6,199 |
-
-## Paper Figures
-
-| Figure | Description | Original file |
-| --- | --- | --- |
-| 1 | Motivating example for page ordering and early stopping | [PNG](figures/figure-01.png) |
-| 2 | Sequential inference and offline training | [PNG](figures/figure-02.png) |
-| 3 | Paired leave-one-domain-out results | [PDF](figures/figure-03.pdf) |
-| 4 | Controller calibration, risk, and reading cost | [PDF](figures/figure-04.pdf) |
-| 5 | Horizon scaling and sparse checkpoints | [PDF](figures/figure-05.pdf) |
-| 6 | Held-out evidence trajectories | [PNG](figures/figure-06.png) |
-
-## Repository Layout
-
-- `figures/` contains the six original figures used in the manuscript.
-- `configs/default.yaml`: default hyperparameters for CAVER, LARC, Online refinement, reader decoding, and stats.
-- `configs/lodo_recipes.json`: validation-selected per-fold LODO recipes from the paper.
-- `configs/multidomain.yaml`: multi-domain split sizes and training regimes.
-- `evicon/__init__.py`: package exports.
-- `evicon/prompts.py`: Visual RAG reader prompt and VisRAG query prefix.
-- `evicon/parsing.py`: tag extraction, normalization, refusal checks, and evidence-line parsing.
-- `evicon/features.py`: 29-D base descriptors and 40-D Gram-geometry features.
-- `evicon/caver.py`: CAVER proxy utilities, RankNet training, and 48-D pre-reading reference.
-- `evicon/larc.py`: 31-D prefix state, NormFix, AWR training, and OOF per-depth temperature scaling.
-- `evicon/online.py`: depth-1 uncertainty feedback and one-time unread-suffix refinement.
-- `evicon/inference.py`: EviCon sequential policy, rule baselines, and 16-token KV-miss simulator.
-- `evicon/cache.py`: SHA-256 SQLite prefix cache.
-- `evicon/reader.py`: VisRAG-Ret and VLM reader wrappers (vLLM and Transformers).
-- `evicon/evaluation.py`: Acc-F, EM, Tok-F1, Strict F1, ANLS_2, ChartQA, AI2D, ECE, and AURC.
-- `evicon/stats.py`: primary-document bootstrap CIs, sign-flip tests, and Holm correction.
-- `scripts/_data.py`: shared JSONL, embedding, and prefix-cache helpers.
-- `scripts/build_prefix_cache.py`: encode pools with VisRAG-Ret and populate the SQLite cache.
-- `scripts/train_lodo.py`: leave-one-domain-out training and validation selection.
-- `scripts/train_multidomain.py`: Per-Domain, Pooled, and MacroBalanced training.
-- `scripts/evaluate_evicon.py`: evaluation, ablations, OOD scoring, and paired tests.
-- `scripts/run_horizon_scaling.py`: `K in {3, 5, 10, 20}` unit-step and sparse checkpoint runs.
-- `tests/test_evicon_pipeline.py`: synthetic CPU unit and CLI tests.
+[Full results by domain](docs/results.md) · [Paired comparisons](#paired-comparisons) · [What the code reproduces](docs/reproduction.md#scope)
 
 ## Installation
 
-Python 3.10+ is required. Training, calibration, replay, and evaluation run on CPU:
+Run the CPU tests with **Python 3.10+**. The tests use synthetic data and require no model weights or benchmark downloads.
 
 ```bash
-conda create -n evicon python=3.10 -y
-conda activate evicon
-pip install -r requirements.txt
-pip install -e .
-```
-
-To run live embedding extraction (`openbmb/VisRAG-Ret`) and VLM decoding (`EVisRAG-7B`, `Qwen3-VL-8B-Instruct`, `Qwen2.5-VL-3B-Instruct`), install the optional GPU packages (tested with Python 3.10, PyTorch 2.7.0+cu126, Transformers 4.51.3, vLLM 0.9.1, BF16):
-
-```bash
-pip install -e ".[gpu]"
-```
-
-## Tests
-
-Run the synthetic CPU test suite (no external data required):
-
-```bash
+git clone https://github.com/ZihaoYin-China/EviCon.git
+cd EviCon
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
 
-This checks parameter counts (`1,345` / `1,123` / `1,057` / `2,468` / `7,848`), Gram-geometry equivalence across `K in {3, 5, 10, 20}`, NormFix scaling, MacroBalanced `1/3` post-mask weights, OOF temperature fitting, Static and Online inference, sparse checkpoints `(1, 2, 4, 8, 20)`, KV-miss accounting, evaluation metrics, paired document-cluster tests, and all CLI scripts.
+On Windows PowerShell, activate the environment with `.\.venv\Scripts\Activate.ps1` instead of `source`.
 
-## Data Format
+<a id="usage"></a>
+<a id="data-format"></a>
+<a id="tests"></a>
 
-Download benchmarks (`InfoVQA`, `MP-DocVQA`, `SlideVQA`, `DocVQA`, `ChartQA`, `AI2D`, `MMLongBench-Doc`) and pretrained models (`openbmb/VisRAG-Ret`, `EVisRAG-7B`, `Qwen3-VL-8B-Instruct`, `Qwen2.5-VL-3B-Instruct`) from their official releases.
+For real data, follow the [experiment guide](docs/reproduction.md) to [prepare page pools](docs/reproduction.md#data-format), [build the reader cache](docs/reproduction.md#build-the-cache), [train and evaluate](docs/reproduction.md#train-and-evaluate), or [run the 20-page experiment](docs/reproduction.md#longer-pools).
 
-Each CLI script reads a JSONL file with one candidate pool per line:
+## Paper figures
 
-```json
-{
-  "qid": "info_0001",
-  "domain": "InfoVQA",
-  "doc_id": "doc_01",
-  "split": "train",
-  "query": "What percentage of businesses monitor social media at work?",
-  "answer": ["35.8%"],
-  "factual_answer": ["35.8%"],
-  "is_sufficient": true,
-  "pages": [
-    {"path": "images/p1.png", "sha256": "<sha256>", "score": 1.00, "is_gold": false, "support_mask": true},
-    {"path": "images/p2.png", "sha256": "<sha256>", "score": 0.92, "is_gold": true,  "support_mask": true},
-    {"path": "images/p3.png", "sha256": "<sha256>", "score": 0.84, "is_gold": false, "support_mask": true}
-  ]
-}
-```
+Select any figure to open the original file. The [method diagram](#method-overview) appears above.
 
-Set `support_mask` to `false` on `SlideVQA`, which has no slot-level CAVER supervision. You can store precomputed `similarity` (length `K`) and `affinity` (`K x K`) inline, or pass `--embeddings-npz` from `build_prefix_cache.py`.
+### When an extra page changes the answer
 
-## Usage
+The workplace survey gives **35.8%** for monitoring social media use. EviCon finds that figure on its first read. A third read would change the answer to **68.9%**, the proportion of businesses with a policy.
 
-### Build the Prefix Cache (GPU)
+<p align="center">
+  <a href="figures/figure-01.png"><img src="figures/figure-01.png" width="512" alt="The workplace survey moves from second to first. One read returns 35.8%. Further reading can replace it with the policy adoption rate of 68.9%."></a>
+</p>
+<p align="center"><strong>Figure 1.</strong> Page order and early stopping · <a href="figures/figure-01.png">Open PNG</a></p>
 
-```bash
-python scripts/build_prefix_cache.py \
-  --dataset-jsonl data/pools.jsonl \
-  --image-root data/ \
-  --cache-db cache/prefix_cache.sqlite \
-  --embeddings-npz cache/embeddings.npz \
-  --retriever-model /path/to/VisRAG-Ret \
-  --reader-model /path/to/EVisRAG-7B \
-  --backend vllm \
-  --max-k 3 \
-  --config configs/default.yaml
-```
+### Paired comparisons
 
-Pass `--max-k 20` for 20-page runs; this applies the `903,168`-pixel per-page cap from `configs/default.yaml`.
+Compared with Top-3, Online improved factual accuracy on InfoVQA and MP-DocVQA. On SlideVQA it saved the most tokens but lost 1.80 percentage points of accuracy.
 
-### Leave-One-Domain-Out Training (CPU)
+<p align="center">
+  <a href="figures/figure-03.pdf"><img src="figures/previews/figure-03.png" width="100%" alt="Paired macro differences with document-bootstrap confidence intervals and a breakdown of Online versus Top-3 across three domains."></a>
+</p>
+<p align="center"><strong>Figure 3.</strong> Accuracy and visual-token use by domain · <a href="figures/figure-03.pdf">Open PDF</a></p>
 
-```bash
-python scripts/train_lodo.py \
-  --dataset-jsonl data/pools.jsonl \
-  --cache-db cache/prefix_cache.sqlite \
-  --embeddings-npz cache/embeddings.npz \
-  --image-root data/ \
-  --config configs/default.yaml \
-  --output-dir outputs/lodo
-```
+### Controller calibration
 
-Validation-selected per-fold hyperparameters from the paper are stored in `configs/lodo_recipes.json`.
+With the actions held fixed, temperature scaling reduced the gap between confidence and oracle agreement at both reading depths. The lower panel shows how risk varies with the number of pages read.
 
-### Multi-Domain Training (CPU)
+<p align="center">
+  <a href="figures/figure-04.pdf"><img src="figures/previews/figure-04.png" width="548" alt="Reliability plots at depths one and two, followed by risk-coverage area and mean pages read for five controller settings."></a>
+</p>
+<p align="center"><strong>Figure 4.</strong> Confidence, risk, and reading cost · <a href="figures/figure-04.pdf">Open PDF</a></p>
 
-```bash
-python scripts/train_multidomain.py \
-  --dataset-jsonl data/multidomain_pools.jsonl \
-  --cache-db cache/prefix_cache.sqlite \
-  --embeddings-npz cache/embeddings.npz \
-  --image-root data/ \
-  --config configs/default.yaml \
-  --regime all \
-  --output-dir outputs/multidomain
-```
+### Reading up to 20 pages
 
-### Evaluation and OOD Transfer (CPU)
+Checking at pages **1, 2, 4, 8, and 20** reduced repeated processing of the same pages. On SlideNative, sparse Static used 24,593 visual tokens per question versus 135,198 with a check after every page. Exact match fell from 41.60% to 40.50%.
 
-```bash
-# Main LODO evaluation (Rule-Seq, Rule-Jump, Raw+LARC, ReSort+LARC, Static, Online)
-python scripts/evaluate_evicon.py \
-  --dataset-jsonl data/pools.jsonl \
-  --cache-db cache/prefix_cache.sqlite \
-  --bundle-pt outputs/lodo/lodo_bundle.pt \
-  --embeddings-npz cache/embeddings.npz \
-  --image-root data/ \
-  --config configs/default.yaml \
-  --split test \
-  --output-json outputs/lodo_eval.json
+<p align="center">
+  <a href="figures/figure-05.pdf"><img src="figures/previews/figure-05.png" width="100%" alt="SlideNative performance at four budgets, visual-token cost by schedule, and the fraction of questions still active at each read."></a>
+</p>
+<p align="center"><strong>Figure 5.</strong> Longer pools and sparse checkpoints · <a href="figures/figure-05.pdf">Open PDF</a></p>
 
-# Zero-shot ChartQA / AI2D scoring
-python scripts/evaluate_evicon.py \
-  --dataset-jsonl data/chartqa.jsonl \
-  --cache-db cache/chartqa_cache.sqlite \
-  --bundle-pt outputs/lodo/lodo_bundle.pt \
-  --mode chartqa \
-  --output-json outputs/chartqa_eval.json
-```
+### Three reading decisions
 
-### Horizon Scaling and Sparse Checkpoints (CPU)
+The first example needs one page. The second combines evidence across slides. In the third, an early answer misses a year cue on the next slide.
 
-```bash
-python scripts/run_horizon_scaling.py \
-  --dataset-jsonl data/slidenative_k20.jsonl \
-  --cache-db cache/slidenative_k20.sqlite \
-  --bundle-pt outputs/lodo/lodo_bundle.pt \
-  --embeddings-npz cache/slidenative_embeddings.npz \
-  --budgets 3 5 10 20 \
-  --schedules plus_one sparse one_shot \
-  --mode static \
-  --output-json outputs/horizon_scaling.json
-```
+<p align="center">
+  <a href="figures/figure-06.png"><img src="figures/figure-06.png" width="100%" alt="Three held-out trajectories show successful reranking, multi-slide expansion, and a premature answer caused by a missing year cue."></a>
+</p>
+<p align="center"><strong>Figure 6.</strong> Held-out examples and an early-exit error · <a href="figures/figure-06.png">Open PNG</a></p>
+
+## Repository layout
+
+- [Page ranking](evicon/caver.py) uses [geometric features](evicon/features.py) and preferences from offline trajectories.
+- [Calibrated LARC](evicon/larc.py) decides when to stop. [Online refinement](evicon/online.py) updates the unread pages.
+- [Inference](evicon/inference.py) runs the policies. [Evaluation](evicon/evaluation.py) and [paired tests](evicon/stats.py) measure their performance.
+- [Scripts](scripts/), [configurations](configs/), and [tests](tests/) provide the command-line workflow.
 
 ## Citation
 
 ```bibtex
-@article{yin2026evicon,
-  title   = {EviCon: Zero-Preread Evidence Ordering and Calibrated Sequential Control for Visual RAG},
-  author  = {Yin, Zihao and Maimaiti, Mieradilijiang and Qian, Yurong and Zhou, Zheng and Wang, Leifeng and Wang, Tao},
-  journal = {IEEE Transactions on Knowledge and Data Engineering},
-  year    = {2026}
+@misc{yin2026evicon,
+  title  = {EviCon: Zero-Preread Evidence Ordering and Calibrated Sequential Control for Visual RAG},
+  author = {Yin, Zihao and Maimaiti, Mieradilijiang and Qian, Yurong and Zhou, Zheng and Wang, Leifeng and Wang, Tao},
+  year   = {2026},
+  url    = {https://github.com/ZihaoYin-China/EviCon}
 }
 ```
 
 ## License
 
-Released under the [MIT License](LICENSE).
+The code is released under the [MIT License](LICENSE).
