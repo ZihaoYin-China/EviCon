@@ -2,43 +2,106 @@
 <p align="center"><strong>Zero-Preread Evidence Ordering and Calibrated Sequential Control for Visual RAG</strong></p>
 
 <p align="center">
-  <a href="#method-overview">Method</a> ·
+  <a href="#framework">Framework</a> ·
   <a href="#results">Results</a> ·
+  <a href="#repository-layout">Code</a> ·
   <a href="#installation">Quick start</a> ·
-  <a href="#paper-figures">Figures</a> ·
   <a href="docs/reproduction.md">Reproduction</a> ·
   <a href="#citation">Citation</a>
 </p>
 
-## Method overview
+## Overview
 
-**Which page should the model read first, and when should it stop?** EviCon ranks retrieved pages without calling the vision-language model first. After each read, the controller can answer, expand the context, or abstain. The retriever and reader stay frozen.
+**Which page should a vision-language model read first, and when should it stop?** EviCon learns both decisions while keeping the retriever and reader frozen. It ranks pages without asking the reader to inspect them first.
 
 <p align="center">
-  <a href="figures/figure-02.png"><img src="figures/figure-02.png" width="100%" alt="Geo ranks the retrieved pages. A frozen reader and Calibrated LARC decide whether to expand, answer, or abstain. The lower panel shows offline training."></a>
+  <a href="figures/figure-01.png"><img src="figures/figure-01.png" width="444" alt="EviCon reads the workplace survey first and answers 35.8%. A third read would change the answer to the policy adoption rate of 68.9%."></a>
 </p>
-<p align="center"><strong>Figure 2.</strong> Sequential inference and offline training · <a href="figures/figure-02.png">Open PNG</a></p>
+<p align="center"><strong>Figure 1.</strong> One read finds the monitoring rate (35.8%). A third read would confuse it with policy adoption (68.9%).</p>
 
-**Static** keeps the initial page order. **Online** can reorder the unread pages once if the first read triggers expansion and at least three pages are available. Both use at most **7,848 learned parameters** per deployed policy.
+<a id="method-overview"></a>
+
+## Framework
+
+<p align="center">
+  <a href="figures/figure-02.png"><img src="figures/figure-02.png" width="100%" alt="Geo orders pages before the first read. Calibrated LARC selects an action after each nonterminal read. The lower panel shows offline training."></a>
+</p>
+<p align="center"><strong>Figure 2.</strong> Sequential inference (top) and offline training (bottom).</p>
+
+1. **Order the pages.** [Geo](evicon/caver.py) learns from offline reading trajectories. At inference time it scores pages using [40 geometric and descriptive features](evicon/features.py).
+2. **Decide when to stop.** [Calibrated LARC](evicon/larc.py) uses the reader’s response to answer, expand, or abstain. At the page limit, the policy returns the reader’s output.
+3. **Refine the order if needed.** [Static](evicon/inference.py) keeps the initial order. [Online](evicon/online.py) can reorder the unread pages once if the first read triggers expansion and the pool contains at least three pages.
+
+A deployed policy uses **2,468 learned parameters** with one ranker or **7,848** with five rankers.
 
 ## Results
 
-Across **1,865 three-page pools** from InfoVQA, MP-DocVQA, and SlideVQA, reranking raised first-read accuracy from **50.08% to 66.71%**. Both modes used about 14% fewer visual tokens than one-shot Top-3. Sequential calls took longer.
+### Leave-one-domain-out evaluation
 
-| Method | Macro Acc-F | Visual tokens | Time |
-| :--- | ---: | ---: | ---: |
-| One-shot Top-3 | 71.49% | 6,212 | 3.01 s |
-| **EviCon (Static)** | **71.88%** | **5,338** | 4.73 s |
-| **EviCon (Online)** | **71.87%** | **5,361** | 4.73 s |
-| Full pre-reading | 72.14% | 17,611 | 11.28 s |
+On **1,865 three-page pools**, reranking raised first-read accuracy from **50.08% to 66.71%** and correct single-page exits from **45.99% to 54.52%**. Both EviCon modes used about 14% fewer visual tokens than Top-3 but took longer to generate answers.
 
-The paper reports five-seed leave-one-domain-out results. Tokens are counted before caching. Time is batch-amortized generation time per question.
+| Method | Info | Doc | Slide | Macro | EM | Tok-F1 | V-Tok | Time (s) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Top-1 | 44.57 | 43.65 | 64.03 | 50.75 | 48.15 | 51.51 | 2,088 | 2.77 |
+| Top-2 | 65.88 | 70.22 | 73.74 | 69.95 | 66.65 | 70.82 | 4,147 | 2.87 |
+| Top-3 | 65.88 | 70.73 | **77.88** | 71.49 | 67.93 | 72.29 | 6,212 | 3.01 |
+| Rule-Seq | 66.99 | 71.07 | 75.00 | 71.02 | 67.80 | 72.01 | 5,136 | 4.68 |
+| Rule-Jump | 65.60 | 70.73 | 77.70 | 71.34 | 67.78 | 72.13 | 8,300 | 5.78 |
+| **EviCon (Static)** | **68.16** | **71.40** | 76.08 | **71.88** | **68.61** | **72.98** | 5,338 | 4.73 |
+| **EviCon (Online)** | **68.16** | 71.37 | 76.08 | 71.87 | 68.58 | 72.96 | 5,361 | 4.73 |
+| *Full Pre-Reading (ref.)* | *68.22* | *71.37* | *76.83* | *72.14* | *68.60* | *73.07* | *17,611* | *11.28* |
 
-[Full results by domain](docs/results.md) · [Paired comparisons](#paired-comparisons) · [What the code reproduces](docs/reproduction.md#scope)
+Info, Doc, and Slide report factual accuracy (Acc-F) on InfoVQA, MP-DocVQA, and SlideVQA. Macro Acc-F, exact match (EM), and token F1 weight each dataset equally. Scores are percentages averaged over five seeds. V-Tok counts visual tokens before caching. Time measures batch-amortized generation seconds per question.
+
+### Multi-domain training
+
+A single MacroBalanced policy reduced reader calls by **24.99%** for Static and **26.33%** for Online compared with three domain specialists.
+
+| Mode | Training | Info | Doc | Slide | Macro | Strict F1 | Calls | M-Tok |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Static | Per-Domain (3) | 67.08 | 71.13 | **76.26** | **71.49** | 83.20 | 2.354 | 7,767 |
+| Static | Pooled (1) | **67.47** | 71.34 | 74.24 | 71.02 | 84.41 | 1.723 | 6,018 |
+| Static | MacroBalanced (1) | 67.35 | **71.37** | 75.32 | 71.35 | **84.77** | 1.766 | 6,167 |
+| Online | Per-Domain (3) | 66.69 | 71.00 | 74.82 | 70.83 | 81.50 | 2.399 | 8,212 |
+| Online | Pooled (1) | **67.35** | **71.13** | 74.39 | 70.96 | 83.96 | 1.729 | 6,079 |
+| Online | MacroBalanced (1) | 67.19 | **71.13** | **75.22** | **71.18** | **84.05** | 1.767 | 6,199 |
+
+Parentheses show the number of policy sets per seed. Macro Acc-F, strict F1, reader calls, and pre-cache visual tokens (M-Tok) are averaged across domains. [Detailed benchmark tables](docs/results.md)
+
+### 20-page pools on SlideNative
+
+Checking at pages **1, 2, 4, 8, and 20** preserved the number of correct answers while cutting visual tokens by **81.81%** relative to checking after every page. Exact match fell by 1.10 percentage points.
+
+| Method | Correct | Acc-F | EM | Visual tokens | Time (s) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Top-20 | 297/363 | **81.82%** | 30.03% | 19,150 | 8.06 |
+| Static, every page | 288/363 | 79.34% | **41.60%** | 135,198 | 76.81 |
+| Static, sparse | 288/363 | 79.34% | 40.50% | 24,593 | 17.34 |
+
+The two Static runs use the SlideVQA holdout policy with seed 42. [Run the 20-page experiment](docs/reproduction.md#longer-pools) · [Cache tests](tests/test_cache_replay.py)
+
+<a id="paper-figures"></a>
+<a id="paired-comparisons"></a>
+
+**More figures** · [Paired comparisons](figures/figure-03.pdf) · [Calibration](figures/figure-04.pdf) · [Reading budgets](figures/figure-05.pdf) · [Case studies](figures/figure-06.png)
+
+## Repository layout
+
+```text
+EviCon/
+├── evicon/         Page ordering, control, inference and metrics
+├── scripts/        Cache generation, training and evaluation
+├── configs/        Default settings, fold recipes and splits
+├── tests/          Synthetic pipeline and cache regression tests
+├── figures/        Six original figures and PDF previews
+├── docs/           Experiment guide and benchmark tables
+├── pyproject.toml  Package metadata and optional GPU dependencies
+└── requirements.txt
+```
 
 ## Installation
 
-Run the CPU tests with **Python 3.10+**. The tests use synthetic data and require no model weights or benchmark downloads.
+Use **Python 3.10+**. The CPU tests use synthetic inputs and require no model weights or benchmark downloads.
 
 ```bash
 git clone https://github.com/ZihaoYin-China/EviCon.git
@@ -50,69 +113,18 @@ python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
 
-On Windows PowerShell, activate the environment with `.\.venv\Scripts\Activate.ps1` instead of `source`.
+On Windows PowerShell, activate the environment with `.\.venv\Scripts\Activate.ps1`.
 
-<a id="usage"></a>
-<a id="data-format"></a>
 <a id="tests"></a>
+<a id="data-format"></a>
 
-For real data, follow the [experiment guide](docs/reproduction.md) to [prepare page pools](docs/reproduction.md#data-format), [build the reader cache](docs/reproduction.md#build-the-cache), [train and evaluate](docs/reproduction.md#train-and-evaluate), or [run the 20-page experiment](docs/reproduction.md#longer-pools).
+## Usage
 
-## Paper figures
+1. [Prepare candidate pools](docs/reproduction.md#data-format) and [build the prefix cache](scripts/build_prefix_cache.py) with the frozen retriever and reader.
+2. Train a [leave-one-domain-out policy](scripts/train_lodo.py) or [multi-domain policies](scripts/train_multidomain.py).
+3. [Evaluate held-out questions](scripts/evaluate_evicon.py) or [compare reading schedules](scripts/run_horizon_scaling.py).
 
-Select any figure to open the original file. The [method diagram](#method-overview) appears above.
-
-### When an extra page changes the answer
-
-The workplace survey gives **35.8%** for monitoring social media use. EviCon finds that figure on its first read. A third read would change the answer to **68.9%**, the proportion of businesses with a policy.
-
-<p align="center">
-  <a href="figures/figure-01.png"><img src="figures/figure-01.png" width="512" alt="The workplace survey moves from second to first. One read returns 35.8%. Further reading can replace it with the policy adoption rate of 68.9%."></a>
-</p>
-<p align="center"><strong>Figure 1.</strong> Page order and early stopping · <a href="figures/figure-01.png">Open PNG</a></p>
-
-### Paired comparisons
-
-Compared with Top-3, Online improved factual accuracy on InfoVQA and MP-DocVQA. On SlideVQA it saved the most tokens but lost 1.80 percentage points of accuracy.
-
-<p align="center">
-  <a href="figures/figure-03.pdf"><img src="figures/previews/figure-03.png" width="100%" alt="Paired macro differences with document-bootstrap confidence intervals and a breakdown of Online versus Top-3 across three domains."></a>
-</p>
-<p align="center"><strong>Figure 3.</strong> Accuracy and visual-token use by domain · <a href="figures/figure-03.pdf">Open PDF</a></p>
-
-### Controller calibration
-
-With the actions held fixed, temperature scaling reduced the gap between confidence and oracle agreement at both reading depths. The lower panel shows how risk varies with the number of pages read.
-
-<p align="center">
-  <a href="figures/figure-04.pdf"><img src="figures/previews/figure-04.png" width="548" alt="Reliability plots at depths one and two, followed by risk-coverage area and mean pages read for five controller settings."></a>
-</p>
-<p align="center"><strong>Figure 4.</strong> Confidence, risk, and reading cost · <a href="figures/figure-04.pdf">Open PDF</a></p>
-
-### Reading up to 20 pages
-
-Checking at pages **1, 2, 4, 8, and 20** reduced repeated processing of the same pages. On SlideNative, sparse Static used 24,593 visual tokens per question versus 135,198 with a check after every page. Exact match fell from 41.60% to 40.50%.
-
-<p align="center">
-  <a href="figures/figure-05.pdf"><img src="figures/previews/figure-05.png" width="100%" alt="SlideNative performance at four budgets, visual-token cost by schedule, and the fraction of questions still active at each read."></a>
-</p>
-<p align="center"><strong>Figure 5.</strong> Longer pools and sparse checkpoints · <a href="figures/figure-05.pdf">Open PDF</a></p>
-
-### Three reading decisions
-
-The first example needs one page. The second combines evidence across slides. In the third, an early answer misses a year cue on the next slide.
-
-<p align="center">
-  <a href="figures/figure-06.png"><img src="figures/figure-06.png" width="100%" alt="Three held-out trajectories show successful reranking, multi-slide expansion, and a premature answer caused by a missing year cue."></a>
-</p>
-<p align="center"><strong>Figure 6.</strong> Held-out examples and an early-exit error · <a href="figures/figure-06.png">Open PNG</a></p>
-
-## Repository layout
-
-- [Page ranking](evicon/caver.py) uses [geometric features](evicon/features.py) and preferences from offline trajectories.
-- [Calibrated LARC](evicon/larc.py) decides when to stop. [Online refinement](evicon/online.py) updates the unread pages.
-- [Inference](evicon/inference.py) runs the policies. [Evaluation](evicon/evaluation.py) and [paired tests](evicon/stats.py) measure their performance.
-- [Scripts](scripts/), [configurations](configs/), and [tests](tests/) provide the command-line workflow.
+See the [experiment guide](docs/reproduction.md) for commands, required data, and [differences between the public training workflow and the paper](docs/reproduction.md#scope).
 
 ## Citation
 
